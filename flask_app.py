@@ -133,8 +133,7 @@ def init_db():
             chat_locked INTEGER DEFAULT 0,
             crit_boost INTEGER DEFAULT 0,
             confetti_id INTEGER DEFAULT 0,
-            rebirth_count INTEGER DEFAULT 0,
-            avatar_rev INTEGER DEFAULT 1
+            rebirth_count INTEGER DEFAULT 0
         )
     ''')
     c.execute('''
@@ -151,7 +150,6 @@ def init_db():
         'crit_boost INTEGER DEFAULT 0',
         'confetti_id INTEGER DEFAULT 0',
         'rebirth_count INTEGER DEFAULT 0',
-        'avatar_rev INTEGER DEFAULT 1',
     ]:
         try:
             c.execute(f'ALTER TABLE game_state ADD COLUMN {col_def}')
@@ -168,10 +166,7 @@ def init_db():
             role TEXT DEFAULT 'user',
             active_title TEXT DEFAULT '',
             active_title_color TEXT DEFAULT '#60a5fa',
-            rebirths INTEGER DEFAULT 0,
-            pfp_url TEXT DEFAULT '',
-            status_emoji TEXT DEFAULT '⚡',
-            bio TEXT DEFAULT ''
+            rebirths INTEGER DEFAULT 0
         )
     ''')
     for col_def in [
@@ -180,9 +175,6 @@ def init_db():
         "active_title TEXT DEFAULT ''",
         "active_title_color TEXT DEFAULT '#60a5fa'",
         'rebirths INTEGER DEFAULT 0',
-        "pfp_url TEXT DEFAULT ''",
-        "status_emoji TEXT DEFAULT '⚡'",
-        "bio TEXT DEFAULT ''",
     ]:
         try:
             c.execute(f'ALTER TABLE users ADD COLUMN {col_def}')
@@ -404,10 +396,7 @@ def get_caller_row(c):
         return None
     c.execute(
         '''
-        SELECT id, username, clicks, is_dev, role, active_title, active_title_color, rebirths,
-               COALESCE(pfp_url, '') AS pfp_url,
-               COALESCE(NULLIF(status_emoji, ''), '⚡') AS status_emoji,
-               COALESCE(bio, '') AS bio
+        SELECT id, username, clicks, is_dev, role, active_title, active_title_color, rebirths
         FROM users WHERE id = ?
         ''',
         (session['user_id'],),
@@ -523,29 +512,25 @@ def fetch_poll_details(c, poll_id: int, caller_username: str | None = None):
     }
 
 
-def fetch_messages_with_reactions(c, thread_id=1, after_id=None, limit=80, include_pfp=False):
+def fetch_messages_with_reactions(c, thread_id=1, after_id=None, limit=80):
     if after_id is not None:
         c.execute('''
-            SELECT m.id, COALESCE(m.thread_id, 1) AS thread_id, m.username, m.user_title, m.user_title_color,
-                   m.content, m.image_url, m.reply_to_id, m.reply_to_user, m.reply_to_content,
-                   m.poll_id, m.created_at,
-                   COALESCE(NULLIF(u.status_emoji, ''), '⚡') AS status_emoji
-            FROM messages m
-            LEFT JOIN users u ON LOWER(u.username) = LOWER(m.username)
-            WHERE m.thread_id = ? AND m.id > ?
-            ORDER BY m.id ASC LIMIT ?
+            SELECT id, COALESCE(thread_id, 1) AS thread_id, username, user_title, user_title_color,
+                   content, image_url, reply_to_id, reply_to_user, reply_to_content,
+                   poll_id, created_at
+            FROM messages
+            WHERE thread_id = ? AND id > ?
+            ORDER BY id ASC LIMIT ?
         ''', (thread_id, after_id, limit))
         raw_msgs = c.fetchall()
     else:
         c.execute('''
-            SELECT m.id, COALESCE(m.thread_id, 1) AS thread_id, m.username, m.user_title, m.user_title_color,
-                   m.content, m.image_url, m.reply_to_id, m.reply_to_user, m.reply_to_content,
-                   m.poll_id, m.created_at,
-                   COALESCE(NULLIF(u.status_emoji, ''), '⚡') AS status_emoji
-            FROM messages m
-            LEFT JOIN users u ON LOWER(u.username) = LOWER(m.username)
-            WHERE m.thread_id = ?
-            ORDER BY m.id DESC LIMIT ?
+            SELECT id, COALESCE(thread_id, 1) AS thread_id, username, user_title, user_title_color,
+                   content, image_url, reply_to_id, reply_to_user, reply_to_content,
+                   poll_id, created_at
+            FROM messages
+            WHERE thread_id = ?
+            ORDER BY id DESC LIMIT ?
         ''', (thread_id, limit))
         raw_msgs = list(reversed(c.fetchall()))
 
@@ -577,16 +562,6 @@ def fetch_messages_with_reactions(c, thread_id=1, after_id=None, limit=80, inclu
                 'total_votes': vote_totals.get(pr['id'], 0),
             }
 
-    pfp_map = {}
-    if include_pfp and raw_msgs:
-        authors = sorted({r['username'] for r in raw_msgs if r['username'] != '[SERVER]'})
-        if authors:
-            ph = ','.join('?' for _ in authors)
-            c.execute(f"SELECT username, COALESCE(pfp_url, '') AS pfp_url FROM users WHERE username IN ({ph})", authors)
-            for ar in c.fetchall():
-                if ar['pfp_url'] and is_safe_image_url(ar['pfp_url']):
-                    pfp_map[ar['username'].lower()] = ar['pfp_url']
-
     return [
         {
             'id': row['id'],
@@ -601,8 +576,6 @@ def fetch_messages_with_reactions(c, thread_id=1, after_id=None, limit=80, inclu
             'reply_to_content': row['reply_to_content'],
             'poll_id': row['poll_id'],
             'poll_summary': polls_map.get(row['poll_id']) if row['poll_id'] else None,
-            'pfp_url': pfp_map.get(row['username'].lower(), '') if include_pfp else '',
-            'status_emoji': row['status_emoji'] or '⚡',
             'created_at': row['created_at'],
             'reactions': reactions_map.get(row['id'], []),
         }
@@ -666,7 +639,7 @@ def fetch_dm_partners(c, username: str | None):
     return [{'username': r['partner'], 'last_at': r['last_at']} for r in c.fetchall()]
 
 
-def get_current_state(include_messages=True, include_admin=False, thread_id=1, client_avatar_rev=None, heartbeat_status=None, typing_thread=None):
+def get_current_state(include_messages=True, include_admin=False, thread_id=1, heartbeat_status=None, typing_thread=None):
     conn = get_db()
     c = conn.cursor()
 
@@ -675,13 +648,12 @@ def get_current_state(include_messages=True, include_admin=False, thread_id=1, c
 
     c.execute('''
         SELECT upgrade_level, last_upgrader, announcement, chat_locked, crit_boost, confetti_id,
-               rebirth_count, COALESCE(avatar_rev, 1) AS avatar_rev
+               rebirth_count
         FROM game_state WHERE id = 1
     ''')
     gs = c.fetchone()
     upgrade_level = gs['upgrade_level'] or 0
     rebirth_count = gs['rebirth_count'] or 0
-    avatar_rev = gs['avatar_rev'] or 1
     per_level = 1 + rebirth_count
 
     max_level_shown = max(20, upgrade_level + 12)
@@ -704,8 +676,7 @@ def get_current_state(include_messages=True, include_admin=False, thread_id=1, c
 
     # Single scan of users table for roles, leaderboard, and admin all_users
     c.execute("""
-        SELECT username, clicks, rebirths, is_dev, role,
-               COALESCE(NULLIF(status_emoji, ''), '⚡') AS status_emoji
+        SELECT username, clicks, rebirths, is_dev, role
         FROM users
     """)
     all_user_rows = c.fetchall()
@@ -738,7 +709,6 @@ def get_current_state(include_messages=True, include_admin=False, thread_id=1, c
             'clicks': row['clicks'],
             'rebirths': row['rebirths'] or 0,
             'role': role_map.get(row['username'].lower(), 'user'),
-            'status_emoji': row['status_emoji'] or '⚡',
         }
         for row in lb_candidates[:50]
     ]
@@ -757,7 +727,6 @@ def get_current_state(include_messages=True, include_admin=False, thread_id=1, c
 
     c.execute('''
         SELECT u.username, u.is_dev, u.role,
-               COALESCE(NULLIF(u.status_emoji, ''), '⚡') AS status_emoji,
                CASE WHEN p.updated_at > ? THEN p.status ELSE 'offline' END AS status
         FROM users u
         LEFT JOIN presence p ON LOWER(u.username) = LOWER(p.username)
@@ -772,21 +741,9 @@ def get_current_state(include_messages=True, include_admin=False, thread_id=1, c
             'username': r['username'],
             'status': r['status'],
             'role': normalize_role(r['username'], r['is_dev'], r['role']),
-            'status_emoji': r['status_emoji'] or '⚡',
         }
         for r in c.fetchall()
     ]
-
-    avatars = None
-    if client_avatar_rev is None or client_avatar_rev != avatar_rev:
-        c.execute("SELECT username, COALESCE(pfp_url, '') AS pfp_url, COALESCE(NULLIF(status_emoji, ''), '⚡') AS status_emoji FROM users WHERE pfp_url != '' OR status_emoji != '⚡'")
-        avatars = {}
-        for ar in c.fetchall():
-            safe_pfp = ar['pfp_url'] if is_safe_image_url(ar['pfp_url'] or '') else ''
-            avatars[ar['username'].lower()] = {
-                'pfp_url': safe_pfp,
-                'status_emoji': ar['status_emoji'] or '⚡',
-            }
 
     c.execute('SELECT name, description, color, dev_only FROM custom_titles ORDER BY id ASC')
     custom_titles = [
@@ -828,9 +785,6 @@ def get_current_state(include_messages=True, include_admin=False, thread_id=1, c
             'role': caller_role,
             'active_title': active_title,
             'active_title_color': active_title_color,
-            'pfp_url': row['pfp_url'] if is_safe_image_url(row['pfp_url'] or '') else '',
-            'status_emoji': row['status_emoji'] or '⚡',
-            'bio': row['bio'] or '',
         }
 
     threads = fetch_accessible_threads(c, caller_username)
@@ -888,7 +842,6 @@ def get_current_state(include_messages=True, include_admin=False, thread_id=1, c
         'chat_locked': bool(gs['chat_locked']),
         'crit_boost': bool(gs['crit_boost']),
         'confetti_id': gs['confetti_id'] or 0,
-        'avatar_rev': avatar_rev,
         'leaderboard': leaderboard,
         'online_users': online_users,
         'all_users': all_users,
@@ -901,8 +854,6 @@ def get_current_state(include_messages=True, include_admin=False, thread_id=1, c
         'messages_thread_id': messages_thread_id,
         'user': user_data,
     }
-    if avatars is not None:
-        res['avatars'] = avatars
     if typing_users is not None:
         res['typing_users'] = typing_users
     return res
@@ -984,18 +935,12 @@ def get_state():
         thread_id = int(request.args.get('thread_id', '1'))
     except (ValueError, TypeError):
         thread_id = 1
-    try:
-        av_raw = request.args.get('avatar_rev')
-        client_avatar_rev = int(av_raw) if av_raw not in (None, '') else None
-    except (ValueError, TypeError):
-        client_avatar_rev = None
     heartbeat = request.args.get('heartbeat', '').strip() or None
     typing_thread = request.args.get('typing_thread', '').strip() or None
     return jsonify(get_current_state(
         include_messages=include_msgs,
         include_admin=include_admin,
         thread_id=thread_id,
-        client_avatar_rev=client_avatar_rev,
         heartbeat_status=heartbeat,
         typing_thread=typing_thread,
     ))
@@ -2472,70 +2417,6 @@ def ban_from_moderation_flag(flag_id):
     conn.commit()
     conn.close()
     return jsonify({'success': True, 'state': get_current_state(include_messages=False, include_admin=True)})
-
-
-@app.route('/api/profiles', methods=['GET'])
-def list_profiles():
-    conn = get_db()
-    c = conn.cursor()
-    c.execute('''
-        SELECT username, clicks, rebirths, is_dev, role,
-               COALESCE(active_title, '') AS active_title,
-               COALESCE(active_title_color, '#60a5fa') AS active_title_color,
-               COALESCE(pfp_url, '') AS pfp_url,
-               COALESCE(NULLIF(status_emoji, ''), '⚡') AS status_emoji,
-               COALESCE(bio, '') AS bio
-        FROM users
-        ORDER BY clicks DESC, rebirths DESC, username ASC
-        LIMIT 200
-    ''')
-    profiles = [
-        {
-            'username': r['username'],
-            'clicks': r['clicks'] or 0,
-            'rebirths': r['rebirths'] or 0,
-            'role': normalize_role(r['username'], r['is_dev'], r['role']),
-            'active_title': r['active_title'] or '',
-            'active_title_color': sanitize_color(r['active_title_color'], '#60a5fa'),
-            'pfp_url': r['pfp_url'] if is_safe_image_url(r['pfp_url'] or '') else '',
-            'status_emoji': r['status_emoji'] or '⚡',
-            'bio': r['bio'] or '',
-        }
-        for r in c.fetchall()
-    ]
-    conn.close()
-    return jsonify({'profiles': profiles})
-
-
-@app.route('/api/profiles/me', methods=['POST'])
-def update_my_profile():
-    conn = get_db()
-    c = conn.cursor()
-    caller = get_caller_row(c)
-    if not caller:
-        conn.close()
-        return jsonify({'error': 'Login required to customize your profile.'}), 403
-
-    data = request.get_json(silent=True) or {}
-    pfp_url = str(data.get('pfp_url', '')).strip()
-    status_emoji = str(data.get('status_emoji', '⚡')).strip()[:12] or '⚡'
-    bio = str(data.get('bio', '')).strip()[:240]
-
-    if not is_safe_image_url(pfp_url):
-        conn.close()
-        return jsonify({'error': 'Invalid or oversized profile picture.'}), 400
-
-    c.execute(
-        'UPDATE users SET pfp_url = ?, status_emoji = ?, bio = ? WHERE id = ?',
-        (pfp_url, status_emoji, bio, caller['id']),
-    )
-    c.execute('UPDATE game_state SET avatar_rev = COALESCE(avatar_rev, 1) + 1 WHERE id = 1')
-    conn.commit()
-    conn.close()
-    return jsonify({
-        'success': True,
-        'state': get_current_state(include_messages=False, include_admin=False),
-    })
 
 
 @app.route('/api/polls', methods=['GET', 'POST'])
